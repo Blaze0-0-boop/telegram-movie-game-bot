@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+storage/users.json
+storage/users.json.*
+storage/*.tmp
+*.log
