@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import os
 
 import aiohttp
+from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -12,6 +14,20 @@ from services.rawg import RAWGClient
 from services.recommender import Recommender
 from services.tmdb import TMDBClient
 from storage import JSONStorage
+
+
+async def _start_health_server(port: int) -> web.AppRunner:
+    async def health(_request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    return runner
 
 
 async def main() -> None:
@@ -49,9 +65,21 @@ async def main() -> None:
         )
         dispatcher = Dispatcher()
         dispatcher.include_router(create_router(storage, recommender, settings))
+        health_runner: web.AppRunner | None = None
+        port_raw = os.getenv("PORT", "").strip()
+        if port_raw:
+            try:
+                port = int(port_raw)
+            except ValueError:
+                logging.getLogger(__name__).warning("Ignoring invalid PORT=%r", port_raw)
+            else:
+                health_runner = await _start_health_server(port)
+                logging.getLogger(__name__).info("Health server listening on 0.0.0.0:%s", port)
         try:
             await dispatcher.start_polling(bot)
         finally:
+            if health_runner is not None:
+                await health_runner.cleanup()
             await bot.session.close()
 
 

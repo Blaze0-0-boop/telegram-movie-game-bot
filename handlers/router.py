@@ -132,9 +132,45 @@ def create_router(
         await message.answer(
             "Выберите фильмы или игры, затем жанр. "
             "В карточке можно отметить просмотр/игру "
-            "или запросить другой вариант. Команды: /start, /history, /cancel.\n\n"
+            "или запросить другой вариант. Команды: /start, /help, /history, /about, /cancel.\n\n"
             "Данные о фильмах предоставляются TMDB."
         )
+
+    @router.message(Command("myid"))
+    async def my_id(message: Message) -> None:
+        if message.chat.type != "private":
+            await message.answer("Откройте бота в личном чате, чтобы посмотреть свой Telegram ID.")
+            return
+        await message.answer(f"Ваш Telegram ID: <code>{message.from_user.id}</code>")
+
+    @router.message(Command("about"))
+    async def about(message: Message) -> None:
+        if (
+            message.chat.type != "private"
+            or settings.about_owner_id is None
+            or message.from_user.id != settings.about_owner_id
+        ):
+            await message.answer("Эта команда доступна только владельцу бота в личном чате.")
+            return
+        profile = (
+            settings.about_name,
+            settings.about_age,
+            settings.about_hobby,
+            settings.about_country,
+            settings.about_school,
+        )
+        if not all(profile):
+            await message.answer(
+                "Сначала заполните ABOUT_NAME, ABOUT_AGE, ABOUT_HOBBY, "
+                "ABOUT_COUNTRY и ABOUT_SCHOOL в локальном файле .env."
+            )
+            return
+        text = (
+            f"Меня зовут {escape(settings.about_name)}, мне {escape(settings.about_age)} лет.\n"
+            f"Я живу в {escape(settings.about_country)} и учусь в {escape(settings.about_school)}.\n"
+            f"Моё хобби: {escape(settings.about_hobby)}."
+        )
+        await message.answer(text)
 
     @router.message(Command("cancel"))
     async def cancel(message: Message) -> None:
