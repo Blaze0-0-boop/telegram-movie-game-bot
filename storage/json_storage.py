@@ -284,6 +284,40 @@ class JSONStorage:
     ) -> bool:
         return self.update_recommendation_status(user_id, recommendation_id, status)
 
+    def clear_category(self, user_id: int, category: str) -> int:
+        status_by_category = {
+            "watched_movies": "watched",
+            "played_games": "played",
+            "completed_games": "completed",
+        }
+        allowed = set(status_by_category) | {"recommendation_history", "all_marked"}
+        if category not in allowed:
+            raise ValueError("Unsupported history category")
+        with self._lock:
+            data = self._load()
+            user = self._user(data, user_id)
+            if category == "all_marked":
+                removed = sum(len(user[name]) for name in status_by_category)
+                for name in status_by_category:
+                    user[name] = []
+                statuses_to_reset = set(status_by_category.values())
+                for record in user["recommendation_history"]:
+                    if record.get("status") in statuses_to_reset:
+                        record["status"] = "recommended"
+            elif category in status_by_category:
+                removed = len(user[category])
+                user[category] = []
+                target_status = status_by_category[category]
+                for record in user["recommendation_history"]:
+                    if record.get("status") == target_status:
+                        record["status"] = "recommended"
+            else:
+                removed = len(user["recommendation_history"])
+                user["recommendation_history"] = []
+            if removed > 0:
+                self._save(data)
+            return removed
+
     @staticmethod
     def _user(data: dict[str, Any], user_id: int) -> dict[str, Any]:
         user = data["users"].get(str(user_id))

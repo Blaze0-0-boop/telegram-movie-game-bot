@@ -33,6 +33,18 @@ MENU = ReplyKeyboardMarkup(
 )
 
 
+HISTORY_CATEGORIES = (
+    ("watched_movies", "Просмотренные фильмы"),
+    ("played_games", "Сыгранные игры"),
+    ("completed_games", "Пройденные игры"),
+    ("recommendation_history", "Последние рекомендации"),
+)
+CLEAR_LABELS = {
+    **dict(HISTORY_CATEGORIES),
+    "all_marked": "Все просмотренные фильмы и игры",
+}
+
+
 def create_router(
     storage: JSONStorage,
     recommender: Recommender,
@@ -181,20 +193,10 @@ def create_router(
     async def history(message: Message) -> None:
         try:
             user = storage.get_user(message.from_user.id)
-            categories = (
-                ("watched_movies", "Просмотренные фильмы"),
-                ("played_games", "Сыгранные игры"),
-                ("completed_games", "Пройденные игры"),
-                ("recommendation_history", "Последние рекомендации"),
+            await message.answer(
+                "Выберите раздел истории:",
+                reply_markup=_history_menu_markup(user),
             )
-            markup = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(
-                    text=f"{label} ({len(user[key])})",
-                    callback_data=f"history:{key}:1",
-                )]
-                for key, label in categories
-            ])
-            await message.answer("Выберите раздел истории:", reply_markup=markup)
         except StorageError as exc:
             await tell_error(message, exc)
 
@@ -348,6 +350,11 @@ def create_router(
                     text="➡️", callback_data=f"history:{category}:{page + 1}"
                 ))
             buttons = [nav] if nav else []
+            if records:
+                buttons.append([InlineKeyboardButton(
+                    text="🗑 Очистить этот раздел",
+                    callback_data=f"clear-ask:{category}",
+                )])
             buttons.append([InlineKeyboardButton(text="↩️ Разделы", callback_data="history-menu")])
             await query.message.answer(
                 "\n".join(lines),
@@ -383,24 +390,42 @@ def create_router(
         try:
             if query.message:
                 user = storage.get_user(query.from_user.id)
-                names = (
-                    ("watched_movies", "Просмотренные фильмы"),
-                    ("played_games", "Сыгранные игры"),
-                    ("completed_games", "Пройденные игры"),
-                    ("recommendation_history", "Последние рекомендации"),
-                )
                 await query.message.answer(
                     "Выберите раздел истории:",
-                    reply_markup=InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [InlineKeyboardButton(
-                                text=f"{label} ({len(user[key])})",
-                                callback_data=f"history:{key}:1",
-                            )]
-                            for key, label in names
-                        ]
-                    ),
+                    reply_markup=_history_menu_markup(user),
                 )
+        except StorageError as exc:
+            await tell_error(query.message, exc)
+
+    @router.callback_query(F.data.startswith("clear-ask:"))
+    async def clear_history_ask(query: CallbackQuery) -> None:
+        await query.answer()
+        category = (query.data or "").partition(":")[2]
+        if category not in CLEAR_LABELS or not query.message:
+            return
+        label = CLEAR_LABELS[category]
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Да, очистить", callback_data=f"clear-confirm:{category}")],
+            [InlineKeyboardButton(text="↩️ Отмена", callback_data="history-menu")],
+        ])
+        await query.message.answer(
+            f"Точно очистить «{label}»? Это действие нельзя отменить.",
+            reply_markup=markup,
+        )
+
+    @router.callback_query(F.data.startswith("clear-confirm:"))
+    async def clear_history_confirm(query: CallbackQuery) -> None:
+        await query.answer()
+        category = (query.data or "").partition(":")[2]
+        if category not in CLEAR_LABELS or not query.message:
+            return
+        try:
+            storage.clear_category(query.from_user.id, category)
+            user = storage.get_user(query.from_user.id)
+            await query.message.answer(
+                "Готово! Раздел очищен.",
+                reply_markup=_history_menu_markup(user),
+            )
         except StorageError as exc:
             await tell_error(query.message, exc)
 
@@ -438,6 +463,22 @@ def _format_card(item: Any, genre: str) -> str:
     else:
         lines.append('Данные об игре предоставлены <a href="https://rawg.io">RAWG</a>.')
     return "\n".join(lines)
+
+
+def _history_menu_markup(user: dict[str, Any]) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{label} ({len(user[key])})",
+            callback_data=f"history:{key}:1",
+        )]
+        for key, label in HISTORY_CATEGORIES
+    ]
+    if any(user[key] for key in ("watched_movies", "played_games", "completed_games")):
+        rows.append([InlineKeyboardButton(
+            text="🗑 Обнулить фильмы и игры",
+            callback_data="clear-ask:all_marked",
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _settings_keyboard(values: dict[str, Any]) -> InlineKeyboardMarkup:
