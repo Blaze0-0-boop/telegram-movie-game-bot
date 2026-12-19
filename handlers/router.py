@@ -27,7 +27,7 @@ MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🎬 Фильмы"), KeyboardButton(text="🎮 Игры")],
         [KeyboardButton(text="📚 Моя история"), KeyboardButton(text="⚙️ Настройки")],
-        [KeyboardButton(text="ℹ️ Помощь")],
+        [KeyboardButton(text="⭐ Избранное"), KeyboardButton(text="ℹ️ Помощь")],
     ],
     resize_keyboard=True,
 )
@@ -37,6 +37,7 @@ HISTORY_CATEGORIES = (
     ("watched_movies", "Просмотренные фильмы"),
     ("played_games", "Сыгранные игры"),
     ("completed_games", "Пройденные игры"),
+    ("favorites", "⭐ Избранное"),
     ("recommendation_history", "Последние рекомендации"),
 )
 CLEAR_LABELS = {
@@ -107,6 +108,10 @@ def create_router(
                 InlineKeyboardButton(text="🏆 Я прошёл", callback_data=f"status:completed:{record['id']}"),
             ])
         buttons.append(InlineKeyboardButton(
+            text="⭐ В избранное",
+            callback_data=f"fav:{record['id']}",
+        ))
+        buttons.append(InlineKeyboardButton(
             text="🔄 Другой вариант",
             callback_data=f"again:{content_type}:{genre}:{record['id']}",
         ))
@@ -144,7 +149,7 @@ def create_router(
         await message.answer(
             "Выберите фильмы или игры, затем жанр. "
             "В карточке можно отметить просмотр/игру "
-            "или запросить другой вариант. Команды: /start, /help, /history, /about, /cancel.\n\n"
+            "или запросить другой вариант. Команды: /start, /help, /favorites, /history, /about, /cancel.\n\n"
             "Данные о фильмах предоставляются TMDB."
         )
 
@@ -187,6 +192,16 @@ def create_router(
     @router.message(Command("cancel"))
     async def cancel(message: Message) -> None:
         await message.answer("Действие отменено.", reply_markup=MENU)
+
+    @router.message(Command("favorites"))
+    @router.message(F.text == "⭐ Избранное")
+    async def favorites_menu(message: Message) -> None:
+        try:
+            user = storage.get_user(message.from_user.id)
+            text, markup = _render_history_page(user, "favorites", 1)
+            await message.answer(text, reply_markup=markup)
+        except StorageError as exc:
+            await tell_error(message, exc)
 
     @router.message(Command("history"))
     @router.message(F.text == "📚 Моя история")
@@ -301,6 +316,44 @@ def create_router(
         except StorageError as exc:
             await tell_error(query.message, exc)
 
+    @router.callback_query(F.data.startswith("fav:"))
+    async def toggle_favorite_callback(query: CallbackQuery) -> None:
+        recommendation_id = (query.data or "").partition(":")[2]
+        if not recommendation_id:
+            await query.answer()
+            return
+        try:
+            found, added = storage.toggle_favorite(query.from_user.id, recommendation_id)
+            if not found:
+                await query.answer("Рекомендация устарела или недоступна.", show_alert=False)
+                return
+            await query.answer(
+                "⭐ Добавлено в избранное!" if added else "Убрано из избранного.",
+                show_alert=False,
+            )
+            if query.message and query.message.reply_markup:
+                target_cb = f"fav:{recommendation_id}"
+                new_label = "💔 Убрать из избранного" if added else "⭐ В избранное"
+                new_rows = [
+                    [
+                        btn.model_copy(update={"text": new_label})
+                        if btn.callback_data == target_cb
+                        else btn
+                        for btn in row
+                    ]
+                    for row in query.message.reply_markup.inline_keyboard
+                ]
+                try:
+                    await query.message.edit_reply_markup(
+                        reply_markup=InlineKeyboardMarkup(inline_keyboard=new_rows)
+                    )
+                except TelegramBadRequest as exc:
+                    if "message is not modified" not in str(exc).lower():
+                        raise
+        except StorageError as exc:
+            await query.answer()
+            await tell_error(query.message, exc)
+
     @router.callback_query(F.data.startswith("history:"))
     async def history_page(query: CallbackQuery) -> None:
         await query.answer()
@@ -308,58 +361,12 @@ def create_router(
         if len(parts) != 3 or not query.message:
             return
         category, page_text = parts[1:]
-        categories = {
-            "watched_movies": "Просмотренные фильмы",
-            "played_games": "Сыгранные игры",
-            "completed_games": "Пройденные игры",
-            "recommendation_history": "Последние рекомендации",
-        }
-        if category not in categories or not page_text.isdigit():
+        if category not in dict(HISTORY_CATEGORIES) or not page_text.isdigit():
             return
         try:
             user = storage.get_user(query.from_user.id)
-            records = (
-                list(reversed(user[category]))
-                if category == "recommendation_history"
-                else user[category]
-            )
-            page_size = user["settings"].get("history_page_size", 10)
-            page_count = max(1, (len(records) + page_size - 1) // page_size)
-            page = min(max(1, int(page_text)), page_count)
-            start_index = (page - 1) * page_size
-            lines = [
-                f"<b>{categories[category]}</b> — страница {page}/{page_count}"
-            ]
-            current_records = records[start_index:start_index + page_size]
-            if not current_records:
-                lines.append("Здесь пока нет записей.")
-            else:
-                lines.extend(
-                    f"• {escape(str(record.get('title', 'Без названия')))}"
-                    + (f" — {escape(str(record.get('status', 'recommended')))}"
-                       if category == "recommendation_history" else "")
-                    for record in current_records
-                )
-            nav = []
-            if page > 1:
-                nav.append(InlineKeyboardButton(
-                    text="⬅️", callback_data=f"history:{category}:{page - 1}"
-                ))
-            if page < page_count:
-                nav.append(InlineKeyboardButton(
-                    text="➡️", callback_data=f"history:{category}:{page + 1}"
-                ))
-            buttons = [nav] if nav else []
-            if records:
-                buttons.append([InlineKeyboardButton(
-                    text="🗑 Очистить этот раздел",
-                    callback_data=f"clear-ask:{category}",
-                )])
-            buttons.append([InlineKeyboardButton(text="↩️ Разделы", callback_data="history-menu")])
-            await query.message.answer(
-                "\n".join(lines),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-            )
+            text, markup = _render_history_page(user, category, int(page_text))
+            await query.message.answer(text, reply_markup=markup)
         except StorageError as exc:
             await tell_error(query.message, exc)
 
@@ -463,6 +470,58 @@ def _format_card(item: Any, genre: str) -> str:
     else:
         lines.append('Данные об игре предоставлены <a href="https://rawg.io">RAWG</a>.')
     return "\n".join(lines)
+
+
+def _render_history_page(
+    user: dict[str, Any], category: str, page_number: int
+) -> tuple[str, InlineKeyboardMarkup]:
+    categories = dict(HISTORY_CATEGORIES)
+    records = (
+        list(reversed(user[category]))
+        if category in {"recommendation_history", "favorites"}
+        else user[category]
+    )
+    page_size = user["settings"].get("history_page_size", 10)
+    page_count = max(1, (len(records) + page_size - 1) // page_size)
+    page = min(max(1, page_number), page_count)
+    start_index = (page - 1) * page_size
+    lines = [f"<b>{categories[category]}</b> — страница {page}/{page_count}"]
+    current_records = records[start_index:start_index + page_size]
+    if not current_records:
+        lines.append("Здесь пока нет записей.")
+    elif category == "favorites":
+        for record in current_records:
+            icon = "🎬 " if record.get("content_type") == "movie" else "🎮 "
+            title = escape(str(record.get("title", "Без названия")))
+            detail_url = str(record.get("detail_url") or "").strip()
+            if detail_url.startswith(("http://", "https://")):
+                lines.append(f"{icon}<a href=\"{escape(detail_url, quote=True)}\">{title}</a>")
+            else:
+                lines.append(f"{icon}{title}")
+    else:
+        lines.extend(
+            f"• {escape(str(record.get('title', 'Без названия')))}"
+            + (f" — {escape(str(record.get('status', 'recommended')))}"
+               if category == "recommendation_history" else "")
+            for record in current_records
+        )
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton(
+            text="⬅️", callback_data=f"history:{category}:{page - 1}"
+        ))
+    if page < page_count:
+        nav.append(InlineKeyboardButton(
+            text="➡️", callback_data=f"history:{category}:{page + 1}"
+        ))
+    buttons = [nav] if nav else []
+    if records:
+        buttons.append([InlineKeyboardButton(
+            text="🗑 Очистить этот раздел",
+            callback_data=f"clear-ask:{category}",
+        )])
+    buttons.append([InlineKeyboardButton(text="↩️ Разделы", callback_data="history-menu")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def _history_menu_markup(user: dict[str, Any]) -> InlineKeyboardMarkup:

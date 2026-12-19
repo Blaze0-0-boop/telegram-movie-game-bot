@@ -96,6 +96,17 @@ class JSONStorage:
                     for record in user[list_name]
                 ):
                     raise StorageError(f"User {user_id} has invalid records in {list_name}")
+            if "favorites" not in user:
+                user["favorites"] = []
+            if not isinstance(user["favorites"], list) or not all(
+                isinstance(record, dict)
+                and record.get("content_type") in {"movie", "game"}
+                and all(isinstance(record.get(key), str) for key in (
+                    "provider", "external_id", "title", "added_at"
+                ))
+                for record in user["favorites"]
+            ):
+                raise StorageError(f"User {user_id} has invalid records in favorites")
             if not all(
                 isinstance(record, dict)
                 and all(isinstance(record.get(key), str) for key in (
@@ -172,6 +183,7 @@ class JSONStorage:
                     "watched_movies": [],
                     "played_games": [],
                     "completed_games": [],
+                    "favorites": [],
                     "recommendation_history": [],
                 }
                 self._save(data)
@@ -284,13 +296,57 @@ class JSONStorage:
     ) -> bool:
         return self.update_recommendation_status(user_id, recommendation_id, status)
 
+    def toggle_favorite(self, user_id: int, recommendation_id: str) -> tuple[bool, bool]:
+        with self._lock:
+            data = self._load()
+            user = self._user(data, user_id)
+            recommendation = next(
+                (
+                    record
+                    for record in user["recommendation_history"]
+                    if record.get("id") == recommendation_id
+                ),
+                None,
+            )
+            if recommendation is None:
+                return False, False
+            identity = (
+                recommendation["provider"],
+                recommendation["content_type"],
+                recommendation["external_id"],
+            )
+            favorites = user["favorites"]
+            remaining = [
+                record
+                for record in favorites
+                if (record.get("provider"), record.get("content_type"), record.get("external_id"))
+                != identity
+            ]
+            if len(remaining) != len(favorites):
+                user["favorites"] = remaining
+                self._save(data)
+                return True, False
+            media = recommendation.get("media") if isinstance(recommendation.get("media"), dict) else {}
+            favorites.append({
+                "provider": recommendation["provider"],
+                "content_type": recommendation["content_type"],
+                "external_id": recommendation["external_id"],
+                "title": recommendation["title"],
+                "genre": str(recommendation.get("genre", "")),
+                "detail_url": str(media.get("detail_url") or ""),
+                "added_at": datetime.now(UTC).isoformat(),
+            })
+            self._trim(user)
+            self._save(data)
+            return True, True
+
     def clear_category(self, user_id: int, category: str) -> int:
         status_by_category = {
             "watched_movies": "watched",
             "played_games": "played",
             "completed_games": "completed",
         }
-        allowed = set(status_by_category) | {"recommendation_history", "all_marked"}
+        allowed = set(status_by_category) | {"recommendation_history", "favorites", "all_marked"}
         if category not in allowed:
             raise ValueError("Unsupported history category")
         with self._lock:
@@ -312,8 +368,8 @@ class JSONStorage:
                     if record.get("status") == target_status:
                         record["status"] = "recommended"
             else:
-                removed = len(user["recommendation_history"])
-                user["recommendation_history"] = []
+                removed = len(user[category])
+                user[category] = []
             if removed > 0:
                 self._save(data)
             return removed
@@ -327,9 +383,12 @@ class JSONStorage:
                 "watched_movies": [],
                 "played_games": [],
                 "completed_games": [],
+                "favorites": [],
                 "recommendation_history": [],
             }
             data["users"][str(user_id)] = user
+        else:
+            user.setdefault("favorites", [])
         return user
 
     @staticmethod
@@ -346,7 +405,7 @@ class JSONStorage:
         history = user["recommendation_history"]
         if len(history) > self.history_limit:
             del history[: len(history) - self.history_limit]
-        for name in ("watched_movies", "played_games", "completed_games"):
+        for name in ("watched_movies", "played_games", "completed_games", "favorites"):
             records = user[name]
             if len(records) > self.history_limit:
                 del records[: len(records) - self.history_limit]
